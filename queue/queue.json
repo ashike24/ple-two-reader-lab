@@ -1,1 +1,15 @@
-{"items": [], "quota_day": {}}
+{
+ "items": [
+  {
+   "task": "wind-diaphragm-shear",
+   "arm": "two_reader",
+   "repeat": 1,
+   "sha": "69c633d170d69ef2d35d90aca1177b73f90efd45",
+   "model": "gemini/gemini-3.5-flash-lite",
+   "status": "pending",
+   "tries": 0,
+   "id": "wind-diaphragm-shear__two_reader__gemini-3.5-flash-lite__r1"
+  }
+ ],
+ "quota_day": {}
+}
