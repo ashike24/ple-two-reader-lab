@@ -1,0 +1,63 @@
+name: run
+on:
+  schedule: [{cron: "17 */3 * * *"}]
+  workflow_dispatch:
+    inputs:
+      tasks: {description: "comma-separated task ids to queue (empty: only work through the queue)", default: ""}
+      arm: {description: "experiment arm", type: choice, options: [base, two_reader, two_reader_only, margin_only, final], default: base}
+      repeat: {description: "repeat number", default: "1"}
+      sha: {description: "entry commit SHA (40 characters)", default: ""}
+      model: {description: "model_api", default: "gemini/gemini-3.5-flash-lite"}
+permissions: {contents: write}
+# One job at a time, and one task at a time inside it: the free quota is shared.
+concurrency: {group: free-quota, cancel-in-progress: false}
+env: {KIT_SHA: 40357c967e22240509792623c54ffd4a61e044d3}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: main}
+      - name: queue
+        id: q
+        env: {TASKS: "${{ inputs.tasks }}", ARM: "${{ inputs.arm }}", REPEAT: "${{ inputs.repeat }}", SHA: "${{ inputs.sha }}", MODEL: "${{ inputs.model }}"}
+        run: |
+          git config user.name lab-bot && git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          if [ -n "$TASKS" ]; then
+            python3 scripts/lab.py add --tasks "$TASKS" --arm "$ARM" --repeat "$REPEAT" --sha "$SHA" --model "$MODEL"
+            git add queue && (git diff --cached --quiet || (git commit -qm "queue $ARM r$REPEAT" && git push -q))
+          fi
+          echo "pending=$(python3 -c 'import json;print(sum(i["status"]=="pending" for i in json.load(open("queue/queue.json"))["items"]))')" >> "$GITHUB_OUTPUT"
+      - name: disk
+        if: steps.q.outputs.pending != '0'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift /usr/local/.ghcup
+          df -h / /mnt || true
+          root=$(df --output=avail -B1 / | tail -1); mnt=$(df --output=avail -B1 /mnt 2>/dev/null | tail -1 || echo 0)
+          if mountpoint -q /mnt && [ "${mnt:-0}" -gt "$root" ]; then
+            sudo systemctl stop docker docker.socket; sudo mkdir -p /mnt/docker
+            sudo python3 - <<'P'
+          import json, os
+          f = "/etc/docker/daemon.json"; d = json.load(open(f)) if os.path.exists(f) else {}
+          d["data-root"] = "/mnt/docker"; json.dump(d, open(f, "w"))
+          P
+            sudo systemctl start docker
+          fi
+          docker info --format 'docker {{.ServerVersion}} root {{.DockerRootDir}} cpus {{.NCPU}} mem {{.MemTotal}}'
+      - uses: actions/checkout@v4
+        if: steps.q.outputs.pending != '0'
+        with: {repository: google-research/ple, path: kit, ref: "${{ env.KIT_SHA }}"}
+      - uses: actions/checkout@v4
+        if: steps.q.outputs.pending != '0'
+        with: {repository: ashike24/ple-two-reader, path: entry, fetch-depth: 0}
+      - uses: astral-sh/setup-uv@v6
+        if: steps.q.outputs.pending != '0'
+      - name: run
+        if: steps.q.outputs.pending != '0'
+        env: {GEMINI_API_KEY: "${{ secrets.GEMINI_API_KEY }}", HF_TOKEN: "${{ secrets.HF_TOKEN }}"}
+        run: |
+          (umask 077; printf 'GEMINI_API_KEY=%s\nHF_TOKEN=%s\n' "$GEMINI_API_KEY" "$HF_TOKEN" > "$RUNNER_TEMP/local.env")
+          unset GEMINI_API_KEY
+          uv tool install harbor==0.20.0 --with websockets
+          python3 scripts/lab.py run --entry "$PWD/entry" --kit "$PWD/kit" --env-file "$RUNNER_TEMP/local.env"

@@ -1,0 +1,39 @@
+name: test
+on:
+  push: {branches: [main], paths: ["tests/**", "scripts/**", ".github/workflows/test.yml"]}
+  workflow_dispatch:
+    inputs:
+      ref: {description: "entry branch or SHA", default: main}
+      kit_check: {description: "also run kit check with the real model", type: boolean, default: false}
+permissions: {contents: read}
+env: {KIT_SHA: 40357c967e22240509792623c54ffd4a61e044d3}
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with: {repository: ashike24/ple-two-reader, path: entry, ref: "${{ inputs.ref || 'main' }}"}
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - run: npm ci --prefix entry --no-fund --no-audit
+      - run: uv run --no-project --python 3.12 --with pytest --with pytest-xdist --with websockets==15.0.1 pytest -q -n 4 tests
+        env: {ENTRY: "${{ github.workspace }}/entry"}
+  kit-check:
+    if: inputs.kit_check
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {repository: google-research/ple, path: kit, ref: "${{ env.KIT_SHA }}"}
+      - uses: actions/checkout@v4
+        with: {repository: ashike24/ple-two-reader, path: entry, ref: "${{ inputs.ref || 'main' }}", fetch-depth: 0}
+      - uses: astral-sh/setup-uv@v6
+      - name: check
+        env: {GEMINI_API_KEY: "${{ secrets.GEMINI_API_KEY }}"}
+        run: |
+          (umask 077; printf 'GEMINI_API_KEY=%s\n' "$GEMINI_API_KEY" > "$RUNNER_TEMP/local.env")
+          unset GEMINI_API_KEY
+          cd kit && uv run python -m kit check ../entry --env-file "$RUNNER_TEMP/local.env" --cancel-test
